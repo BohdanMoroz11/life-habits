@@ -1,0 +1,211 @@
+@import "tailwindcss";
+
+/* "A room lit by one coal": soot-plum dark, warm paper text, and Cinder's flame as the only light.
+   Three states carry all the colour: lit (flame) = done, unlit (stone) = open or missed, ice = frozen. */
+@theme {
+  --color-soot: #1d1a24; /* page */
+  --color-hearth: #2a2533; /* raised surfaces */
+  --color-stone: #3a3445; /* nested, unlit */
+  --color-edge: #4d455c; /* hairlines */
+  --color-paper: #f3ead9; /* primary text */
+  --color-ash: #aba2b8; /* secondary text */
+  --color-faint: #766e86;
+  --color-flame: #ff8a1f; /* done, lit */
+  --color-gold: #ffc94d;
+  --color-ice: #8fd3ff; /* frozen */
+  --color-alarm: #ff6b5e; /* destructive */
+
+  --font-sans: "Bricolage Grotesque Variable", system-ui, sans-serif;
+}
+
+:root {
+  color-scheme: dark;
+  -webkit-tap-highlight-color: transparent;
+  --glow: rgba(255, 138, 31, 0.16);
+}
+
+html,
+body {
+  background: var(--color-soot);
+  color: var(--color-paper);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  overscroll-behavior-y: none;
+}
+
+/* The room: the light at the top of the page is as strong as Cinder's flame. */
+.room {
+  background: radial-gradient(130% 34rem at 50% -4rem, var(--glow), transparent 72%);
+  transition: background 0.8s ease;
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+  font-weight: 800;
+  font-stretch: 85%;
+  letter-spacing: -0.02em;
+}
+
+button,
+select,
+a {
+  cursor: pointer;
+  touch-action: manipulation;
+}
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--color-paper);
+  outline-offset: 2px;
+}
+
+/* Every tappable thing is a filled pill at least 44px tall. */
+.pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  min-height: 44px;
+  padding: 0 1.1rem;
+  border-radius: 999px;
+  background: var(--color-stone);
+  color: var(--color-paper);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.pill:active {
+  transform: scale(0.97);
+}
+.pill:disabled {
+  opacity: 0.5;
+}
+.pill-flame {
+  background: var(--color-flame);
+  color: #2a1503;
+}
+.pill-add {
+  background: none;
+  border: 1.5px dashed var(--color-edge);
+  color: var(--color-ash);
+}
+.pill-alarm {
+  background: none;
+  box-shadow: inset 0 0 0 1.5px var(--color-alarm);
+  color: var(--color-alarm);
+}
+
+.field {
+  width: 100%;
+  min-height: 44px;
+  padding: 0.6rem 0.8rem;
+  border-radius: 12px;
+  background: var(--color-soot);
+  box-shadow: inset 0 0 0 1px var(--color-edge);
+  color: var(--color-paper);
+  font: inherit;
+}
+.field::placeholder {
+  color: var(--color-faint);
+}
+textarea.field {
+  resize: none;
+}
+input[type="time"].field {
+  width: auto;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+}
+
+/* Cinder's speech bubble, with a tail pointing up at him. */
+.bubble {
+  position: relative;
+  background: var(--color-hearth);
+  border-radius: 18px;
+  padding: 0.75rem 1rem;
+}
+.bubble::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: -7px;
+  width: 16px;
+  height: 16px;
+  margin-left: -8px;
+  background: var(--color-hearth);
+  transform: rotate(45deg);
+  border-radius: 3px;
+}
+
+.cinder-flame {
+  transform-box: fill-box;
+  transform-origin: 50% 100%;
+  animation: flicker 1.7s ease-in-out infinite alternate;
+}
+.cinder-glow {
+  animation: breathe 3.4s ease-in-out infinite alternate;
+}
+.cinder-smoke {
+  animation: drift 2.6s ease-in-out infinite alternate;
+}
+@keyframes flicker {
+  0% {
+    transform: scale(1, 1) skewX(0deg);
+  }
+  40% {
+    transform: scale(0.95, 1.07) skewX(-3deg);
+  }
+  100% {
+    transform: scale(1.04, 0.95) skewX(2.5deg);
+  }
+}
+@keyframes breathe {
+  from {
+    opacity: 0.75;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes drift {
+  from {
+    transform: translateX(-2px);
+  }
+  to {
+    transform: translateX(3px);
+  }
+}
+
+/* The moment a habit is marked done: its flame mark pops. */
+.lit {
+  animation: lit 0.45s cubic-bezier(0.2, 1.6, 0.4, 1);
+}
+@keyframes lit {
+  from {
+    transform: scale(0.3);
+    opacity: 0;
+  }
+}
+.sheet {
+  animation: rise 0.22s ease-out;
+}
+@keyframes rise {
+  from {
+    transform: translateY(24px);
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cinder-flame,
+  .cinder-glow,
+  .cinder-smoke,
+  .lit,
+  .sheet {
+    animation: none;
+  }
+  .room {
+    transition: none;
+  }
+}

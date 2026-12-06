@@ -1,0 +1,7 @@
+node_modules
+dist
+.env
+*.log
+# Personal data and secrets (habits, notes, bot token, push keys): never commit
+data/
+private/
