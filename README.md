@@ -9,13 +9,13 @@ The mascot is Cinder, a lump of coal. His flame is your streak. Do your habits a
 ## Features
 
 - **One tap marks a habit done.** A note, what's next and the time spent are all optional.
-- **"What's next" comes back.** Whatever you wrote is read back to you the next day, in the app and in the reminders.
+- **"What's next" stays in front of you.** Whatever you wrote last is on the main screen, in full, until you do the habit again, and it is quoted in the reminders.
 - **A streak per habit**, with a calendar of done, frozen and missed days.
 - **Freezes.** A bank of two. A missed day uses one on its own and every streak survives. Each 7 days of a streak earns one back.
 - **The day ends when you say**, 03:00 by default, so doing it at 1am still counts.
-- **Reminders you configure**: any number, each with its own time, tone (plan, nudge, guilt trip, last call) and channel. They stop the moment everything is done.
+- **One setting per habit: roughly when.** Reminders follow from that time: a heads-up shortly before, one at the time, then follow-ups that say how late you are, and last calls before the night ends. None of them comes at the same minute twice, and they stop the moment the habit is done.
+- **Nothing repeats.** A long bank of lines, and about 45 different pictures for Telegram with the real numbers drawn in.
 - **Two channels that don't repeat each other.** Phone push is one short line plus a number on the app icon. Telegram is the long form with Cinder's picture, the open list and a Done button; reply to add a note.
-- **Wording rotates** so the same line doesn't come back every day.
 - **It gives up on you**, once, out loud, if you ignore it for five days.
 
 ## Run it
@@ -27,7 +27,7 @@ npm install
 npm start          # builds the frontend, serves everything on http://127.0.0.1:5210
 npm run dev        # Vite on :5213 with hot reload, API on :5210
 npm test           # the day, streak and freeze rules
-npm run art        # re-render Cinder's pictures after changing the drawing
+npm run art        # re-render the app icons; add a folder to get contact sheets of every picture and face
 ```
 
 `PORT` and `HOST` override the address, `HABITS_DATA` the data folder, `PUBLIC_URL` the address reminders link to. `NO_REMINDERS=1` keeps a local copy from sending anything.

@@ -85,7 +85,7 @@ export function LogSheet({ data, habit, day, today, earned, onClose }: { data: P
 
       <label className="mt-4 block">
         <span className="font-semibold">What's next?</span>
-        <textarea className="field mt-1.5" rows={2} value={next} onChange={(e) => setNext(e.target.value)} placeholder="Optional. Cinder reads this back to you tomorrow." />
+        <textarea className="field mt-1.5" rows={2} value={next} onChange={(e) => setNext(e.target.value)} placeholder="Optional. It stays on the main screen until you do this again." />
       </label>
 
       <div className="mt-4">

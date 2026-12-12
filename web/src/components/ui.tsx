@@ -3,9 +3,9 @@ import type { Mood } from "../../../shared/types.ts";
 import { cinderInner } from "../../../shared/cinder.ts";
 import { cx } from "../lib.ts";
 
-/** Cinder himself. Gradient ids are prefixed per mood so two of him on one page don't share colours. */
-export function Cinder({ mood, size = 200, className }: { mood: Mood; size?: number; className?: string }) {
-  const inner = cinderInner(mood).replaceAll('id="', `id="${mood}-`).replaceAll("url(#", `url(#${mood}-`);
+/** Cinder himself. `variant` picks one of the mood's faces. Gradient ids are prefixed per mood so two of him on one page don't share colours. */
+export function Cinder({ mood, variant = 0, size = 200, className }: { mood: Mood; variant?: number; size?: number; className?: string }) {
+  const inner = cinderInner(mood, variant).replaceAll('id="', `id="${mood}-`).replaceAll("url(#", `url(#${mood}-`);
   return <svg viewBox="0 0 240 260" width={size} height={(size * 260) / 240} role="img" aria-label={`Cinder, ${mood}`} className={className} style={{ overflow: "visible" }} dangerouslySetInnerHTML={{ __html: inner }} />;
 }
 

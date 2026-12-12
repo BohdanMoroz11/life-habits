@@ -2,8 +2,8 @@ import express from "express";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { PushSubscription } from "web-push";
-import type { Habit, Payload, Reminder, Settings } from "../shared/types.ts";
-import { habitDay, logDone, logFor, mins, settle, undoLog, validZone } from "../shared/logic.ts";
+import type { Habit, Payload, Settings } from "../shared/types.ts";
+import { DEFAULT_AT, habitDay, logDone, logFor, mins, settle, slotOf, undoLog, validZone } from "../shared/logic.ts";
 import { load, save, saveSecrets, secrets, state } from "./store.ts";
 import { vapid } from "./push.ts";
 import { connect, disconnect, startPolling } from "./telegram.ts";
@@ -45,7 +45,8 @@ app.put("/api/habits/:id", (req, res) => {
   const today = habitDay(new Date(), db.settings);
   const existing = db.habits.find((h) => h.id === req.params.id);
   const archived = req.body?.archived ? (existing?.archived ?? today) : undefined;
-  const next: Habit = { id: req.params.id, name, emoji: text(req.body?.emoji, 8) || "🔥", created: existing?.created ?? today, archived };
+  const at = typeof req.body?.at === "string" && TIME.test(req.body.at) ? req.body.at : (existing?.at ?? DEFAULT_AT);
+  const next: Habit = { id: req.params.id, name, emoji: text(req.body?.emoji, 8) || "🔥", at, created: existing?.created ?? today, archived };
   if (existing) Object.assign(existing, next);
   else db.habits.push(next);
   save();
@@ -107,11 +108,11 @@ app.put("/api/settings", (req, res) => {
   if (typeof b.tz === "string" && validZone(b.tz)) s.tz = b.tz;
   // The day may end anywhere from midnight to 06:00: later than that and "last night" starts eating the morning.
   if (typeof b.dayEnds === "string" && TIME.test(b.dayEnds) && mins(b.dayEnds) <= 360) s.dayEnds = b.dayEnds;
-  if (Array.isArray(b.reminders))
-    s.reminders = b.reminders
-      .filter((r): r is Reminder => Boolean(r) && typeof r.id === "string" && TIME.test(r.time) && ["plan", "nudge", "guilt", "last"].includes(r.kind))
-      .slice(0, 24)
-      .map((r) => ({ id: r.id, time: r.time, kind: r.kind, push: Boolean(r.push), telegram: Boolean(r.telegram), on: Boolean(r.on) }));
+  // Reminders have to stop somewhere in the second half of the day, or the last calls would have nowhere to go.
+  if (typeof b.stop === "string" && TIME.test(b.stop)) {
+    if (slotOf(b.stop, s) < 720) return res.status(400).json({ error: "Reminders have to stop in the evening or at night, before the day ends." });
+    s.stop = b.stop;
+  }
   save();
   res.json(payload());
 });

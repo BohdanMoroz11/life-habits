@@ -1,4 +1,4 @@
-import type { DB, Day, Habit, Log, Mood, Reminder, ReminderKind, Settings } from "./types.ts";
+import type { DB, Day, Habit, Log, Mood, Settings, Step } from "./types.ts";
 
 export const FREEZE_CAP = 2;
 /** A habit's streak hitting a multiple of this pays one freeze back. */
@@ -46,7 +46,10 @@ export const slotOf = (time: string, s: Settings) => (mins(time) - mins(s.dayEnd
 export const nowSlot = (now: Date, s: Settings) => (wall(now, s.tz).minutes - mins(s.dayEnds) + 1440) % 1440;
 export const minutesLeft = (now: Date, s: Settings) => 1440 - nowSlot(now, s);
 
-export const sortedReminders = (s: Settings): Reminder[] => [...s.reminders].sort((a, b) => slotOf(a.time, s) - slotOf(b.time, s));
+/** How far past its time a habit is right now, in minutes. Negative: still to come. */
+export const lateBy = (h: Habit, now: Date, s: Settings) => nowSlot(now, s) - slotOf(h.at, s);
+/** The wall clock right now, "20:47". */
+export const clockOf = (now: Date, s: Settings) => hhmm(wall(now, s.tz).minutes);
 
 export const fmtLeft = (m: number) => (m >= 60 ? `${Math.floor(m / 60)}h${m % 60 ? ` ${m % 60}m` : ""}` : `${m}m`);
 export const fmtMinutes = (m: number) => (m >= 60 ? `${Math.floor(m / 60)}h${m % 60 ? ` ${m % 60}m` : ""}` : `${m} min`);
@@ -59,12 +62,18 @@ export const activeHabits = (db: DB, day: Day) => db.habits.filter((h) => active
 export const logFor = (db: DB, habit: string, day: Day): Log | undefined => db.logs.find((l) => l.habit === habit && l.day === day);
 export const openHabits = (db: DB, day: Day) => activeHabits(db, day).filter((h) => !logFor(db, h.id, day));
 
-/** The latest "what's next" the owner left for a habit before the given day. */
-export function nextNote(db: DB, habit: string, before: Day): string | undefined {
+/** The latest "what's next" the owner wrote for a habit before the given day, and when. Days done without a note don't erase it. */
+export function lastNext(db: DB, habit: string, before: Day): { text: string; day: Day; stale: boolean } | undefined {
   let best: Log | undefined;
-  for (const l of db.logs) if (l.habit === habit && l.day < before && (!best || l.day > best.day)) best = l;
-  return best?.next?.trim() || undefined;
+  let latest: Day = "";
+  for (const l of db.logs) {
+    if (l.habit !== habit || l.day >= before) continue;
+    if (l.day > latest) latest = l.day;
+    if (l.next?.trim() && (!best || l.day > best.day)) best = l;
+  }
+  return best && { text: best.next!.trim(), day: best.day, stale: best.day !== latest };
 }
+export const nextNote = (db: DB, habit: string, before: Day) => lastNext(db, habit, before)?.text;
 
 // ---------- streaks ----------
 
@@ -163,43 +172,119 @@ export function undoLog(db: DB, habit: string, day: Day) {
   db.logs = db.logs.filter((l) => !(l.habit === habit && l.day === day));
 }
 
+// ---------- when reminders go out ----------
+
+export const DEFAULT_AT = "20:00";
+export const DEFAULT_STOP = "01:30";
+/** The heads-up comes about this long before a habit's time. */
+const SOON = 45;
+/** Minutes past a habit's time for each follow-up. The gaps grow, so a morning habit doesn't fill the whole day. */
+const LATE = [40, 100, 180, 300, 450, 630, 840, 1080];
+/** Last calls, in minutes before settings.stop. They are for everything still open. */
+const LAST = [110, 58, 14];
+/** Habits set for about the same time: a reminder for one that is due this soon after the same reminder for another goes out with it. */
+export const MERGE = 30;
+
+export interface Due {
+  key: string; // names the reminder for the day. Holds the habit's time, so moving the time gives a fresh set.
+  habit: string | null; // null: a last call (or the morning news), not tied to one habit
+  step: Step | "news";
+  slot: number; // minutes into the habit day
+  via: "push" | "telegram" | "both";
+}
+
+/** A number from 0 to 1 that is always the same for the same seed: the day's "random" times survive a restart. */
+export function rnd(seed: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < seed.length; i++) h = Math.imul(h ^ seed.charCodeAt(i), 16777619);
+  h = Math.imul(h ^ (h >>> 15), 2246822507);
+  h = Math.imul(h ^ (h >>> 13), 3266489909);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+const jitter = (seed: string, by: number) => Math.round((rnd(seed) * 2 - 1) * by);
+
+/** The slot after which nothing is sent. A stop time that isn't in the second half of the day counts as the end of the day. */
+export function stopSlot(s: Settings): number {
+  const x = slotOf(s.stop, s);
+  return x < 720 ? 1435 : Math.min(x, 1435);
+}
+
+/**
+ * Every reminder of one day, in order. Nothing is fixed to the clock: each one lands a different number of minutes
+ * off every day, so it can't be expected. A habit gets a heads-up before its time, one at its time, and follow-ups
+ * after it that say how late it is. The last calls lead up to settings.stop.
+ */
+export function schedule(db: DB, day: Day): Due[] {
+  const s = db.settings;
+  const stop = stopSlot(s);
+  const out: Due[] = [];
+  for (const h of activeHabits(db, day)) {
+    const t = slotOf(h.at, s);
+    const id = `${h.id}@${h.at}`;
+    const seed = `${day}:${id}`;
+    // Push and Telegram take turns down a habit's reminders. Which one starts changes by day.
+    const flip = rnd(seed + ":via") < 0.5;
+    const via = (i: number): Due["via"] => ((i % 2 === 0) === flip ? "push" : "telegram");
+    out.push({ key: `${id}:soon`, habit: h.id, step: "soon", slot: t - SOON + jitter(seed + ":soon", 12), via: via(0) });
+    out.push({ key: `${id}:now`, habit: h.id, step: "now", slot: Math.max(1, t + 3 + jitter(seed + ":now", 7)), via: "both" });
+    LATE.forEach((after, i) => {
+      const slot = t + after + jitter(`${seed}:late${i}`, Math.min(25, 10 + i * 4));
+      if (slot < stop - LAST[0] - 15) out.push({ key: `${id}:late${i}`, habit: h.id, step: i < 2 ? "late" : "guilt", slot, via: via(i + 1) });
+    });
+  }
+  LAST.forEach((before, i) => {
+    const final = i === LAST.length - 1;
+    out.push({ key: `last${i}@${s.stop}`, habit: null, step: "last", slot: stop - before + jitter(`${day}:last${i}`, final ? 6 : 12), via: final ? "both" : rnd(`${day}:lastvia`) < 0.5 === (i % 2 === 0) ? "push" : "telegram" });
+  });
+  // A freeze was used or a streak ended overnight: that is news, and it comes in the morning even if the habits are for the evening.
+  if (db.verdict && !db.verdict.told) out.push({ key: `news:${db.verdict.day}`, habit: null, step: "news", slot: slotOf("10:00", s) + jitter(`${day}:news`, 40), via: "both" });
+  return out.filter((d) => d.slot >= 0 && d.slot <= stop).sort((a, b) => a.slot - b.slot);
+}
+
 // ---------- mood ----------
 
-const KIND_MOOD: Record<ReminderKind, Mood> = { plan: "hopeful", nudge: "uneasy", guilt: "worried", last: "panic" };
-export const moodForKind = (k: ReminderKind) => KIND_MOOD[k];
-
-/** How Cinder looks right now: lit when everything is done, otherwise as far gone as the latest reminder that has passed. */
+/** How Cinder looks right now: lit when everything is done, calm until the first habit's time, then worse the later it gets. */
 export function moodOf(db: DB, now: Date, quiet = false): Mood {
   const s = db.settings;
   const today = habitDay(now, s);
   if (!activeHabits(db, today).length) return "hopeful";
-  if (!openHabits(db, today).length) return "happy";
+  const open = openHabits(db, today);
+  if (!open.length) return "happy";
   if (quiet) return "sulk";
-  const at = nowSlot(now, s);
-  const on = sortedReminders(s).filter((r) => r.on);
-  if (!on.length) return at < 720 ? "hopeful" : at < 1020 ? "uneasy" : at < 1260 ? "worried" : "panic";
-  const passed = on.filter((r) => slotOf(r.time, s) <= at).at(-1);
-  return passed ? KIND_MOOD[passed.kind] : "hopeful";
+  const late = Math.max(...open.map((h) => lateBy(h, now, s)));
+  if (late < 0) return "hopeful";
+  if (nowSlot(now, s) >= stopSlot(s) - LAST[0]) return "panic";
+  return late >= 90 ? "worried" : "uneasy";
 }
 
-// ---------- defaults ----------
-
-export const DEFAULT_REMINDERS = (): Reminder[] => [
-  { id: uid(), time: "09:30", kind: "plan", push: false, telegram: true, on: true },
-  { id: uid(), time: "14:00", kind: "nudge", push: true, telegram: false, on: true },
-  { id: uid(), time: "19:00", kind: "guilt", push: false, telegram: true, on: true },
-  { id: uid(), time: "22:00", kind: "last", push: true, telegram: false, on: true },
-  { id: uid(), time: "23:30", kind: "last", push: false, telegram: true, on: true },
-  { id: uid(), time: "00:45", kind: "last", push: true, telegram: true, on: true },
-];
+// ---------- defaults and older files ----------
 
 export const emptyDB = (tz = "UTC"): DB => ({
-  version: 1,
+  version: 2,
   habits: [],
   logs: [],
   frozen: [],
   freezes: FREEZE_CAP,
   earned: [],
-  settings: { tz, dayEnds: "03:00", reminders: DEFAULT_REMINDERS() },
+  settings: { tz, dayEnds: "03:00", stop: DEFAULT_STOP },
   settled: null,
 });
+
+/**
+ * Brings a file written by an older version up to date. Version 1 had a hand-made list of reminder times;
+ * now each habit has its own time and the reminders follow from it. Returns whether anything changed.
+ */
+export function migrate(db: DB): boolean {
+  const raw = db as unknown as { version: number; settings: Settings & { reminders?: { time: string; on: boolean }[] } };
+  if (raw.version >= 2) return false;
+  for (const h of db.habits) h.at ??= DEFAULT_AT;
+  const s = raw.settings;
+  if (!s.stop) {
+    // Keep the owner's latest reminder as the point where reminders stop.
+    const latest = Math.max(-1, ...(s.reminders ?? []).filter((r) => r.on).map((r) => slotOf(r.time, s)));
+    s.stop = latest >= 720 ? hhmm((Math.min(latest + 10, 1435) + mins(s.dayEnds)) % 1440) : DEFAULT_STOP;
+  }
+  delete s.reminders;
+  raw.version = 2;
+  return true;
+}

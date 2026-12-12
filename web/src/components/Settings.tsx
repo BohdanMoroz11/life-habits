@@ -1,15 +1,9 @@
 import { useEffect, useState } from "react";
-import type { Day, Habit, Payload, Reminder, ReminderKind, Settings as SettingsT } from "../../../shared/types.ts";
-import { hhmm, mins, slotOf, sortedReminders, uid } from "../../../shared/logic.ts";
+import type { Day, Habit, Payload, Settings as SettingsT } from "../../../shared/types.ts";
+import { DEFAULT_AT, uid } from "../../../shared/logic.ts";
 import { HUB_URL, cx, deviceSubscription, go, inHub, installed, isIOS, pushSupported, subscribeDevice, useSend } from "../lib.ts";
-import { Icon, IconButton, Section, Segmented, Sheet, Switch } from "./ui.tsx";
+import { Icon, IconButton, Section, Sheet } from "./ui.tsx";
 
-const KINDS: { value: ReminderKind; label: string; hint: string }[] = [
-  { value: "plan", label: "Plan", hint: "what's on today and what you said was next" },
-  { value: "nudge", label: "Nudge", hint: "a light poke" },
-  { value: "guilt", label: "Guilt trip", hint: "Cinder gets personal" },
-  { value: "last", label: "Last call", hint: "a countdown to the end of the day and what's at stake" },
-];
 const EMOJI = ["📖", "🏃", "🧘", "💪", "🎸", "✍️", "🧠", "💧", "🛏️", "🧹", "💻", "🌍"];
 
 export function Settings({ data, today }: { data: Payload; today: Day }) {
@@ -39,12 +33,15 @@ export function Settings({ data, today }: { data: Payload; today: Day }) {
       </header>
       {error && <p className="mt-3 rounded-xl bg-alarm/15 p-3 text-alarm">{error}</p>}
 
-      <Section title="Habits" hint="Every habit is daily for now. One tap a day keeps its streak.">
+      <Section title="Habits" hint="Every habit is daily for now. Each has a rough time of day, and that time is all Cinder needs to know when to speak up.">
         <ul className="grid grid-cols-1 gap-2">
           {live.map((h, i) => (
             <li key={h.id} className="flex items-center gap-2 rounded-2xl bg-hearth p-2 pl-3">
               <span className="text-2xl">{h.emoji}</span>
-              <span className="min-w-0 flex-1 truncate text-lg font-semibold">{h.name}</span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-lg leading-tight font-semibold">{h.name}</span>
+                <span className="block text-sm text-ash">around {h.at}</span>
+              </span>
               <IconButton name="up" label={`Move ${h.name} up`} disabled={i === 0} onClick={() => move(h.id, -1)} />
               <IconButton name="down" label={`Move ${h.name} down`} disabled={i === live.length - 1} onClick={() => move(h.id, 1)} />
               <button type="button" className="pill px-4" onClick={() => setEditing(h)}>
@@ -76,7 +73,7 @@ export function Settings({ data, today }: { data: Payload; today: Day }) {
 
       <Reminders data={data} save={saveSettings} />
 
-      <Section title="Where reminders go" hint="Each reminder above picks its own channel. The two never repeat each other: push is one short line on the lock screen, Telegram is the full message with Cinder's picture and a Done button.">
+      <Section title="Where reminders go" hint="Cinder takes turns between the two, so the next one never comes from where you expect. The one at the habit's time and the final last call go to both. They never repeat each other: push is one short line on the lock screen, Telegram is a picture, the list and a Done button. With only one set up, everything goes there.">
         <div className="grid grid-cols-1 gap-3">
           <PushCard data={data} onError={setError} />
           <TelegramCard data={data} onError={setError} />
@@ -106,12 +103,13 @@ function HabitSheet({ habit, onClose, onError }: { habit: Habit | null; onClose:
   const send = useSend();
   const [name, setName] = useState(habit?.name ?? "");
   const [emoji, setEmoji] = useState(habit?.emoji ?? "");
+  const [at, setAt] = useState(habit?.at ?? DEFAULT_AT);
   const [confirm, setConfirm] = useState(false);
   const id = habit?.id ?? uid();
 
   const put = (archived: boolean) => {
     if (!name.trim()) return;
-    void send("PUT", `/api/habits/${id}`, { name, emoji, archived }).catch((e) => onError(e.message));
+    void send("PUT", `/api/habits/${id}`, { name, emoji, archived, at: /^\d\d:\d\d$/.test(at) ? at : undefined }).catch((e) => onError(e.message));
     onClose();
   };
 
@@ -121,6 +119,13 @@ function HabitSheet({ habit, onClose, onError }: { habit: Habit | null; onClose:
       <label className="mt-5 block">
         <span className="font-semibold">Name</span>
         <input className="field mt-1.5" value={name} onChange={(e) => setName(e.target.value)} placeholder="Read, run, practise guitar…" maxLength={60} autoFocus={!habit} onKeyDown={(e) => e.key === "Enter" && put(Boolean(habit?.archived))} />
+      </label>
+      <label className="mt-4 flex items-center justify-between gap-3">
+        <span>
+          <span className="block font-semibold">Around what time?</span>
+          <span className="block text-sm text-ash">Roughly when you mean to do it. Cinder speaks up shortly before, and keeps count of how late you are after.</span>
+        </span>
+        <input type="time" className="field" aria-label="Around what time" value={at} onChange={(e) => setAt(e.target.value)} />
       </label>
       <div className="mt-4">
         <span className="font-semibold">Icon</span>
@@ -166,85 +171,48 @@ function HabitSheet({ habit, onClose, onError }: { habit: Habit | null; onClose:
 
 // ---------- reminders ----------
 
-type Where = "push" | "telegram" | "both";
-const whereOf = (r: Reminder): Where => (r.push && r.telegram ? "both" : r.telegram ? "telegram" : "push");
+const STAGES: [string, string][] = [
+  ["A heads-up", "about 45 minutes before the habit's time"],
+  ["It's time", "at the time itself"],
+  ["You're late", "again and again, further apart each time, saying how late it is"],
+  ["Last calls", "three of them in the two hours before reminders stop"],
+];
 
 function Reminders({ data, save }: { data: Payload; save: (patch: Partial<SettingsT>) => void }) {
   const s = data.db.settings;
-  const list = sortedReminders(s);
-  const set = (id: string, patch: Partial<Reminder>) => save({ reminders: s.reminders.map((r) => (r.id === id ? { ...r, ...patch } : r)) });
-  const add = () => {
-    const last = list.at(-1);
-    // Half an hour after the latest one, but never past the end of the day.
-    const slot = last ? Math.min(slotOf(last.time, s) + 30, 1439) : 6 * 60;
-    save({ reminders: [...s.reminders, { id: uid(), time: hhmm((slot + mins(s.dayEnds)) % 1440), kind: last ? "last" : "plan", push: true, telegram: false, on: true }] });
-  };
   const noPush = data.channels.push.devices === 0;
   const noTelegram = !data.channels.telegram.linked;
-  const usesPush = list.some((r) => r.on && r.push);
-  const usesTelegram = list.some((r) => r.on && r.telegram);
 
   return (
-    <Section title="Reminders" hint="Cinder goes through these in order until everything is done, then stops for the day. Add as many last calls as you like.">
-      <dl className="mb-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-sm text-ash">
-        {KINDS.map((k) => (
-          <div key={k.value} className="contents">
-            <dt className="font-semibold text-paper">{k.label}</dt>
-            <dd>{k.hint}</dd>
-          </div>
+    <Section title="Reminders" hint="There is nothing to schedule here. Cinder works around each habit's time, and stops the moment the habit is done.">
+      <ol className="mb-3 grid grid-cols-1 gap-1.5 rounded-2xl bg-hearth p-4">
+        {STAGES.map(([name, when], i) => (
+          <li key={name} className="flex gap-3">
+            <span className={cx("mt-1.5 size-2.5 shrink-0 rounded-full", ["bg-gold", "bg-flame", "bg-flame", "bg-alarm"][i])} />
+            <span>
+              <span className="font-semibold">{name}</span> <span className="text-ash">{when}</span>
+            </span>
+          </li>
         ))}
-      </dl>
-      {(usesPush && noPush) || (usesTelegram && noTelegram) ? (
-        <p className="mb-3 rounded-2xl bg-gold/12 p-3 text-sm text-gold">
-          {usesPush && noPush && usesTelegram && noTelegram ? "Neither push nor Telegram is set up yet, so no reminder will arrive." : usesPush && noPush ? "Push isn't set up yet, so the push reminders won't arrive." : "Telegram isn't set up yet, so the Telegram reminders won't arrive."} Set it up under "Where reminders go" below.
-        </p>
-      ) : null}
-      <label className="flex items-center justify-between gap-3 rounded-2xl bg-hearth p-3 pl-4">
-        <span>
-          <span className="block font-semibold">The day ends at</span>
-          <span className="block text-sm text-ash">Anything done before this still counts for the day before.</span>
-        </span>
-        <TimeField value={s.dayEnds} max="06:00" onCommit={(dayEnds) => save({ dayEnds })} label="The day ends at" />
-      </label>
-
-      <ul className="mt-2 grid grid-cols-1 gap-2">
-        {list.map((r) => {
-          const kind = KINDS.find((k) => k.value === r.kind)!;
-          const lateNight = mins(r.time) < mins(s.dayEnds);
-          return (
-            <li key={r.id} className={cx("rounded-2xl bg-hearth p-3", !r.on && "opacity-60")}>
-              <div className="flex items-center gap-2">
-                <TimeField value={r.time} onCommit={(time) => set(r.id, { time })} label="Time" />
-                <select className="field min-w-0 flex-1 font-semibold" aria-label="Tone" value={r.kind} onChange={(e) => set(r.id, { kind: e.target.value as ReminderKind })}>
-                  {KINDS.map((k) => (
-                    <option key={k.value} value={k.value}>
-                      {k.label}
-                    </option>
-                  ))}
-                </select>
-                <Switch on={r.on} onChange={(on) => set(r.id, { on })} label={`${r.time} ${kind.label} on`} />
-              </div>
-              {lateNight && <p className="mt-1.5 text-sm text-ash">After midnight, still for the day before.</p>}
-              <div className="mt-2 flex items-center justify-between gap-2">
-                <Segmented<Where>
-                  label="Send to"
-                  value={whereOf(r)}
-                  onChange={(w) => set(r.id, { push: w !== "telegram", telegram: w !== "push" })}
-                  options={[
-                    { value: "push", label: "Push" },
-                    { value: "telegram", label: "Telegram" },
-                    { value: "both", label: "Both" },
-                  ]}
-                />
-                <IconButton name="close" label={`Remove the ${r.time} reminder`} onClick={() => save({ reminders: s.reminders.filter((x) => x.id !== r.id) })} />
-              </div>
-            </li>
-          );
-        })}
-      </ul>
-      <button type="button" className="pill pill-add mt-2 w-full" onClick={add}>
-        <Icon name="plus" size={18} /> Add a reminder
-      </button>
+        <li className="mt-1.5 text-sm text-ash">None of them comes at the same minute twice. Each lands a little early or late, differently every day.</li>
+      </ol>
+      {noPush && noTelegram && <p className="mb-3 rounded-2xl bg-gold/12 p-3 text-sm text-gold">Neither push nor Telegram is set up yet, so no reminder will arrive. Set one up under "Where reminders go" below.</p>}
+      <div className="grid grid-cols-1 gap-2">
+        <label className="flex items-center justify-between gap-3 rounded-2xl bg-hearth p-3 pl-4">
+          <span>
+            <span className="block font-semibold">Reminders stop at</span>
+            <span className="block text-sm text-ash">The final last call comes just before this. Nothing is sent after it.</span>
+          </span>
+          <TimeField value={s.stop} onCommit={(stop) => save({ stop })} label="Reminders stop at" />
+        </label>
+        <label className="flex items-center justify-between gap-3 rounded-2xl bg-hearth p-3 pl-4">
+          <span>
+            <span className="block font-semibold">The day ends at</span>
+            <span className="block text-sm text-ash">Anything done before this still counts for the day before.</span>
+          </span>
+          <TimeField value={s.dayEnds} max="06:00" onCommit={(dayEnds) => save({ dayEnds })} label="The day ends at" />
+        </label>
+      </div>
     </Section>
   );
 }

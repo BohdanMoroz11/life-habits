@@ -41,6 +41,8 @@ export function HabitPage({ data, habit, today }: { data: Payload; habit: Habit;
           {s.count === 1 ? "day" : "days"} in a row
           <br />
           {s.doneToday ? "today is done" : s.count ? "today is still open" : "start today"}
+          <br />
+          around {habit.at} every day
         </p>
       </div>
       <dl className="mt-5 grid grid-cols-3 gap-2 text-center">

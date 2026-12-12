@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { Day, Habit, Mood, Payload } from "../../../shared/types.ts";
-import { FREEZE_CAP, activeHabits, fmtLeft, fmtMinutes, logFor, minutesLeft, moodOf, nextNote, openHabits, plural, streak } from "../../../shared/logic.ts";
+import { FREEZE_CAP, activeHabits, fmtLeft, fmtMinutes, lastNext, lateBy, logFor, minutesLeft, moodOf, openHabits, plural, rnd, streak } from "../../../shared/logic.ts";
 import { contextOf, speech } from "../../../shared/copy.ts";
 import { cx, fmtDay, go, useSend } from "../lib.ts";
 import { Cinder, Flame, Icon, IconButton, Sheet, Snow } from "./ui.tsx";
@@ -44,7 +44,7 @@ export function Today({ data, now, today }: { data: Payload; now: Date; today: D
     const top = [...verdict.habits].sort((a, b) => b.streak - a.streak)[0];
     const name = db.habits.find((h) => h.id === top.habit)?.name ?? "A habit";
     line = `The ${name} streak ended at ${plural(top.streak, "day")}${verdict.habits.length > 1 ? `, and ${plural(verdict.habits.length - 1, "other")} went with it` : ""}. No freeze was left. I've relit. Day 1 is today.`;
-  } else line = speech(mood, habits.length ? contextOf(db, now) : null);
+  } else line = speech(mood, habits.length ? contextOf(db, now) : null, today);
 
   return (
     <>
@@ -58,7 +58,8 @@ export function Today({ data, now, today }: { data: Payload; now: Date; today: D
       </header>
 
       <section className="mt-2 flex flex-col items-center text-center">
-        <Cinder mood={mood} size={196} />
+        {/* A different face of the same mood each day. */}
+        <Cinder mood={mood} variant={Math.floor(rnd(today + mood) * 60)} size={196} />
         <div className="bubble mt-1 max-w-sm">
           <p className="text-[1.05rem] leading-snug text-pretty">{line}</p>
           {verdict && (
@@ -89,7 +90,7 @@ export function Today({ data, now, today }: { data: Payload; now: Date; today: D
       ) : (
         <ul className="mt-6 grid grid-cols-1 gap-2.5">
           {habits.map((h) => (
-            <HabitRow key={h.id} data={data} habit={h} today={today} onDone={() => void done(h)} onEdit={() => setSheet({ habit: h.id })} />
+            <HabitRow key={h.id} data={data} habit={h} today={today} now={now} onDone={() => void done(h)} onEdit={() => setSheet({ habit: h.id })} />
           ))}
         </ul>
       )}
@@ -119,35 +120,60 @@ export function Today({ data, now, today }: { data: Payload; now: Date; today: D
   );
 }
 
-function HabitRow({ data, habit, today, onDone, onEdit }: { data: Payload; habit: Habit; today: Day; onDone: () => void; onEdit: () => void }) {
+function HabitRow({ data, habit, today, now, onDone, onEdit }: { data: Payload; habit: Habit; today: Day; now: Date; onDone: () => void; onEdit: () => void }) {
   const { db } = data;
+  const [all, setAll] = useState(false);
   const log = logFor(db, habit.id, today);
   const s = streak(db, habit.id, today);
-  const next = nextNote(db, habit.id, today);
+  const late = lateBy(habit, now, db.settings);
   const summary = log ? [log.minutes && fmtMinutes(log.minutes), log.did].filter(Boolean).join(", ") : "";
+  // The note to read before starting: what the owner last said was next. Once today is done, it's the note just left for next time.
+  const left = log ? undefined : lastNext(db, habit.id, today);
+  const note = log ? log.next?.trim() : left?.text;
+  const label = log ? "Next time" : left?.stale ? `Next, written ${fmtDay(left.day, { weekday: "long" })}` : "Next";
+  const long = Boolean(note && (note.length > 220 || note.split("\n").length > 5));
 
   return (
-    <li className={cx("flex items-center gap-3 rounded-2xl p-3", log ? "bg-flame/10" : "bg-hearth")}>
-      <a href={`#/h/${habit.id}`} className="flex min-w-0 flex-1 items-center gap-3" aria-label={`${habit.name}: history`}>
-        <span className={cx("grid size-12 shrink-0 place-items-center rounded-full text-2xl", log ? "bg-flame/20" : "bg-stone")}>{habit.emoji}</span>
-        <span className="min-w-0">
-          <span className="block truncate text-lg leading-tight font-semibold">{habit.name}</span>
-          <span className="flex items-center gap-1 text-sm text-ash">
-            <Flame lit={s.doneToday} size={15} className={log ? "lit" : undefined} />
-            <span className={cx("num", s.doneToday ? "text-flame" : s.count ? "text-paper" : "text-faint")}>{s.count}</span>
-            <span className="truncate">{log ? summary || (s.count === 1 ? "day" : "days") : s.count ? `${s.count === 1 ? "day" : "days"} at stake` : "no streak yet"}</span>
+    <li className={cx("rounded-2xl p-3", log ? "bg-flame/10" : "bg-hearth")}>
+      <div className="flex items-center gap-3">
+        <a href={`#/h/${habit.id}`} className="flex min-w-0 flex-1 items-center gap-3" aria-label={`${habit.name}: history`}>
+          <span className={cx("grid size-12 shrink-0 place-items-center rounded-full text-2xl", log ? "bg-flame/20" : "bg-stone")}>{habit.emoji}</span>
+          <span className="min-w-0">
+            <span className="block truncate text-lg leading-tight font-semibold">{habit.name}</span>
+            <span className="flex items-center gap-1 text-sm text-ash">
+              <Flame lit={s.doneToday} size={15} className={log ? "lit" : undefined} />
+              <span className={cx("num", s.doneToday ? "text-flame" : s.count ? "text-paper" : "text-faint")}>{s.count}</span>
+              <span className="truncate">{log ? summary || (s.count === 1 ? "day" : "days") : s.count ? `${s.count === 1 ? "day" : "days"} at stake` : "no streak yet"}</span>
+            </span>
+            {!log && (
+              <span className={cx("block truncate text-sm", late >= 10 ? "font-semibold text-alarm" : "text-ash")}>
+                {late >= 10 ? `${fmtMinutes(late)} late, planned ${habit.at}` : late > -10 ? `now, ${habit.at}` : `around ${habit.at}`}
+              </span>
+            )}
           </span>
-          {!log && next && <span className="mt-0.5 block truncate text-sm text-gold">Next: {next}</span>}
-        </span>
-      </a>
-      {log ? (
-        <button type="button" className="pill px-4" onClick={onEdit}>
-          <Icon name="check" size={18} /> {log.did || log.minutes ? "Edit" : "Add note"}
-        </button>
-      ) : (
-        <button type="button" className="pill pill-flame min-h-12 px-6 text-lg" onClick={onDone}>
-          Done
-        </button>
+        </a>
+        {log ? (
+          <button type="button" className="pill px-4" onClick={onEdit}>
+            <Icon name="check" size={18} /> {log.did || log.minutes || log.next ? "Edit" : "Add note"}
+          </button>
+        ) : (
+          <button type="button" className="pill pill-flame min-h-12 px-6 text-lg" onClick={onDone}>
+            Done
+          </button>
+        )}
+      </div>
+      {note && (
+        <div className="mt-2.5 rounded-xl bg-soot/55 px-3.5 py-2.5">
+          <p className={cx("text-pretty whitespace-pre-wrap", log ? "text-ash" : "text-paper", long && !all && "line-clamp-5")}>
+            <span className="font-semibold text-gold">{label}: </span>
+            {note}
+          </p>
+          {long && (
+            <button type="button" className="mt-1 min-h-9 text-sm font-semibold text-ash underline" onClick={() => setAll(!all)}>
+              {all ? "Show less" : "Show all of it"}
+            </button>
+          )}
+        </div>
       )}
     </li>
   );

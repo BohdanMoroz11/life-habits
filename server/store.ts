@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { PushSubscription } from "web-push";
 import type { DB, Day } from "../shared/types.ts";
-import { emptyDB } from "../shared/logic.ts";
+import { emptyDB, migrate } from "../shared/logic.ts";
 
 // Three small JSON files in data/ (gitignored):
 //   habits.json   the habits, logs and settings. The only one that matters; backed up daily.
@@ -21,10 +21,11 @@ export interface Secrets {
 
 export interface State {
   sentDay: Day | null;
-  sent: string[]; // "reminderId@HH:MM" fired (or skipped) today
-  recent: string[]; // wording used lately
+  sent: string[]; // keys of the reminders fired (or skipped) today
+  lastAt: number; // when the last reminder went out, in ms
+  recent: string[]; // wording and pictures used lately
   quiet: boolean; // backed off after days of silence
-  files: Record<string, { id: string; v: number }>; // Telegram file ids of the mascot pictures
+  quietDay: Day | null; // the day the one quiet reminder was last sent
   prompts: { message: number; habit: string; day: Day }[]; // "done" messages a reply can add a note to
 }
 
@@ -50,9 +51,23 @@ function file<T>(name: string, make: () => T, indent?: number) {
 
 const dbFile = file<DB>("habits.json", () => emptyDB(), 1);
 const secretsFile = file<Secrets>("secrets.json", () => ({ devices: [] }), 1);
-const stateFile = file<State>("state.json", () => ({ sentDay: null, sent: [], recent: [], quiet: false, files: {}, prompts: [] }));
+const stateFile = file<State>("state.json", () => ({ sentDay: null, sent: [], lastAt: 0, recent: [], quiet: false, quietDay: null, prompts: [] }));
 
-export const load = () => dbFile.get();
+let checked = false;
+export function load(): DB {
+  const db = dbFile.get();
+  if (!checked) {
+    checked = true;
+    // A file from an older version: keep a copy of it as it was, then bring it up to date.
+    const before = JSON.stringify(db, null, 1);
+    const version = db.version;
+    if (migrate(db)) {
+      fs.writeFileSync(path.join(BACKUPS, `habits-before-v${version + 1}.json`), before, { mode: 0o600 });
+      dbFile.save();
+    }
+  }
+  return db;
+}
 export function save() {
   dbFile.save();
   // One backup per day: the first write of the day.

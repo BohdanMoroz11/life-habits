@@ -7,6 +7,7 @@ export interface Habit {
   id: string;
   name: string;
   emoji: string;
+  at: string; // "HH:MM", roughly when the owner means to do it. The only knob: every reminder is placed around it.
   created: Day;
   archived?: Day;
 }
@@ -22,22 +23,13 @@ export interface Log {
   via: "app" | "telegram";
 }
 
-/** Reminder tone, in the order a day escalates. */
-export type ReminderKind = "plan" | "nudge" | "guilt" | "last";
-
-export interface Reminder {
-  id: string;
-  time: string; // "HH:MM" on the wall clock. Times before dayEnds belong to the previous habit day.
-  kind: ReminderKind;
-  push: boolean;
-  telegram: boolean;
-  on: boolean;
-}
+/** Where a reminder sits relative to the habit's time: a heads-up before, the moment itself, late, very late, end of the day. */
+export type Step = "soon" | "now" | "late" | "guilt" | "last";
 
 export interface Settings {
   tz: string; // IANA zone, follows the device that opened the app last
   dayEnds: string; // "HH:MM"
-  reminders: Reminder[];
+  stop: string; // "HH:MM": nothing is sent after this, and the last calls lead up to it
 }
 
 /** What happened when a day closed with something missed. */
@@ -50,7 +42,7 @@ export interface Verdict {
 }
 
 export interface DB {
-  version: 1;
+  version: 2;
   habits: Habit[]; // in display order
   logs: Log[];
   frozen: Day[]; // days a freeze covered (one freeze covers every habit that day)

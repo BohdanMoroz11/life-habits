@@ -1,17 +1,11 @@
-import fs from "node:fs";
-import path from "node:path";
 import crypto from "node:crypto";
-import { fileURLToPath } from "node:url";
-import type { Mood } from "../shared/types.ts";
 import { habitDay, logDone, logFor, openHabits, plural, streak } from "../shared/logic.ts";
 import { load, save, saveSecrets, saveState, secrets, state } from "./store.ts";
 import { PUBLIC_URL } from "./push.ts";
-import { esc, openList, wakeUp } from "./notify.ts";
+import { esc, openList, picture, wakeUp } from "./notify.ts";
 
 // The Telegram side: Cinder's picture with the reminder, a Done button per habit, and replies that become notes.
 // Uses long polling (outgoing requests only), so nothing has to get in past the hub login.
-
-const art = path.join(path.dirname(fileURLToPath(import.meta.url)), "../web/public/cinder");
 
 interface Reply {
   ok: boolean;
@@ -32,7 +26,7 @@ async function call(method: string, body: Record<string, unknown> | FormData, to
 }
 
 export interface ChatMessage {
-  mood?: Mood; // which picture of Cinder to send along
+  picture?: Buffer; // a PNG to send along, made for this message
   text: string; // HTML
   buttons: { text: string; data: string }[];
 }
@@ -47,36 +41,20 @@ export async function sendChat(m: ChatMessage): Promise<number | null> {
   if (!chat) return null;
   const markup = keyboard(m.buttons);
   let r: Reply | undefined;
-  if (m.mood && m.text.length <= 1000) r = await sendPhoto(chat, m.mood, m.text, markup);
+  if (m.picture && m.text.length <= 1000) r = await sendPhoto(chat, m.picture, m.text, markup).catch(() => undefined);
   if (!r?.ok) r = await call("sendMessage", { chat_id: chat, text: m.text, parse_mode: "HTML", reply_markup: markup });
   if (!r.ok) console.error("telegram refused", r.description);
   return r.ok ? r.result.message_id : null;
 }
 
-async function sendPhoto(chat: number, mood: Mood, caption: string, markup: unknown): Promise<Reply | undefined> {
-  const file = path.join(art, `${mood}.png`);
-  if (!fs.existsSync(file)) return;
-  const st = state();
-  const v = Math.round(fs.statSync(file).mtimeMs);
-  const known = st.files[mood]?.v === v ? st.files[mood].id : undefined;
-  if (known) {
-    const r = await call("sendPhoto", { chat_id: chat, photo: known, caption, parse_mode: "HTML", reply_markup: markup });
-    if (r.ok) return r;
-  }
-  // First time for this picture: upload it, then reuse the id Telegram gives back.
+function sendPhoto(chat: number, picture: Buffer, caption: string, markup: unknown): Promise<Reply> {
   const form = new FormData();
   form.set("chat_id", String(chat));
   form.set("caption", caption);
   form.set("parse_mode", "HTML");
   form.set("reply_markup", JSON.stringify(markup));
-  form.set("photo", new Blob([fs.readFileSync(file)], { type: "image/png" }), `${mood}.png`);
-  const r = await call("sendPhoto", form);
-  const id = r.result?.photo?.at(-1)?.file_id;
-  if (r.ok && id) {
-    st.files[mood] = { id, v };
-    saveState();
-  }
-  return r;
+  form.set("photo", new Blob([new Uint8Array(picture)], { type: "image/png" }), "cinder.png");
+  return call("sendPhoto", form);
 }
 
 // ---------- connecting a bot ----------
@@ -138,7 +116,7 @@ async function handle(u: any) {
   if (text.startsWith("/start") && text.split(/\s+/)[1] === t.code && chat) {
     t.chat = chat;
     saveSecrets();
-    await sendChat({ mood: "hopeful", text: "Linked. I'm Cinder. I stay lit as long as you do your habits, and I'll be in touch when you don't.\n\n/today shows what's open.", buttons: [] });
+    await sendChat({ picture: picture("hello"), text: "Linked. I'm Cinder. I stay lit as long as you do your habits, and I'll be in touch when you don't.\n\n/today shows what's open.", buttons: [] });
     return;
   }
   if (!chat || chat !== t.chat) return;
@@ -154,10 +132,11 @@ async function handle(u: any) {
 
 async function today() {
   const db = load();
-  const day = habitDay(new Date(), db.settings);
-  const list = openList(db, day);
-  if (!db.habits.length) await sendChat({ mood: "hopeful", text: "No habits yet. Add one in the app.", buttons: [] });
-  else if (!list.buttons.length) await sendChat({ mood: "happy", text: "Everything's done today. I'm glowing.", buttons: [] });
+  const now = new Date();
+  const day = habitDay(now, db.settings);
+  const list = openList(db, day, now);
+  if (!db.habits.length) await sendChat({ picture: picture("hello"), text: "No habits yet. Add one in the app.", buttons: [] });
+  else if (!list.buttons.length) await sendChat({ picture: picture("happy"), text: "Everything's done today. I'm glowing.", buttons: [] });
   else await sendChat({ text: `Still open today:\n\n${list.lines}`, buttons: list.buttons });
 }
 
@@ -184,7 +163,7 @@ async function tapped(q: any) {
       open ? `${plural(open, "habit")} still open.` : "That's everything for today. I'm glowing.",
       "<i>Reply to this message to add a note or the time you spent, like “40m chapter 3”.</i>",
     ];
-    const id = await sendChat({ mood: open ? undefined : "happy", text: lines.join("\n"), buttons: [] });
+    const id = await sendChat({ picture: open ? undefined : picture("happy", { streak: n, freezes: db.freezes }), text: lines.join("\n"), buttons: [] });
     if (id) {
       const st = state();
       st.prompts = [...st.prompts, { message: id, habit, day }].slice(-40);
@@ -192,7 +171,7 @@ async function tapped(q: any) {
     }
   }
   // Take the finished habit's button off the reminder it was tapped on.
-  if (q.message) await call("editMessageReplyMarkup", { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: keyboard(openList(db, todayIs).buttons) });
+  if (q.message) await call("editMessageReplyMarkup", { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: keyboard(openList(db, todayIs, now).buttons) });
 }
 
 /** "40m chapter 3" → 40 minutes and the note "chapter 3". Either part alone works too. */
